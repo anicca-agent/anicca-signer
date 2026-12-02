@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Anicca Treasury Signer</title>
+<style>
+body{font-family:monospace;max-width:760px;margin:2em auto;padding:0 1em;background:#111;color:#ddd}
+input,button{font-family:monospace;font-size:16px;padding:8px;margin:6px 0}
+input[type=password]{width:100%;box-sizing:border-box}
+button{cursor:pointer;background:#2a5;border:0;color:#000;font-weight:bold}
+button:disabled{background:#555;color:#999}
+pre{background:#000;padding:1em;overflow-wrap:anywhere;white-space:pre-wrap}
+.warn{color:#fa5}
+</style>
+</head>
+<body>
+<h1>Anicca Treasury Signer</h1>
+<p>Network calls: <b>api.mainnet-beta.solana.com only</b> (blockhash fetch + sendTransaction).<br>
+No storage: the key is never written to localStorage, cookies, or any log, and is wiped from the page after broadcast.</p>
+<pre id="params"></pre>
+<form id="f" autocomplete="off">
+<label>Treasury private key (base58 / base64 / hex; 32- or 64-byte)<br>
+<input type="password" id="key" autocomplete="off" spellcheck="false"></label><br>
+<button type="button" id="derive">1. Derive and show address</button><br>
+<button type="button" id="send" disabled>2. Sign and broadcast</button>
+</form>
+<pre id="out">idle</pre>
+<script>
+"use strict";
+// ---- constants (hardcoded, audited) ----
+const RPC = "https://api.mainnet-beta.solana.com";
+const TO_B58 = "GdRDKbJMsV4WVvJiYQvXF5pGjCdiYHL2WsuvVWS5dsvS";
+const LAMPORTS = 43000000n; // 0.043 SOL
+const EXPECTED_FROM = "9rxAhCtejhf4Zj1EPAxtji84UP1BPqUCM5kfTjuuQbeZ";
+// ---- base58 ----
+const A58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+function b58decode(s){let n=0n;for(const c of s){const i=A58.indexOf(c);if(i<0)throw new Error("bad base58 char");n=n*58n+BigInt(i);}
+  let hex=n.toString(16);if(hex.length%2)hex="0"+hex;
+  const bytes=[];for(let i=0;i<hex.length;i+=2)bytes.push(parseInt(hex.slice(i,i+2),16));
+  let zeros=0;for(const c of s){if(c==="1")zeros++;else break;}
+  return new Uint8Array([...new Array(zeros).fill(0),...bytes]);}
+function b58encode(b){let zeros=0;for(const x of b){if(x===0)zeros++;else break;}
+  let n=0n;for(const x of b)n=n*256n+BigInt(x);
+  let s="";while(n>0n){s=A58[Number(n%58n)]+s;n/=58n;}
+  return "1".repeat(zeros)+s;}
+// ---- ed25519 public key from seed (RFC 8032 reference formulas, BigInt) ----
+const Q = 2n**255n - 19n;
+const L = 2n**252n + 27742317777372353535851937790883648493n;
+function inv(x){let r=1n,b=x%Q,e=Q-2n;while(e>0n){if(e&1n)r=r*b%Q;b=b*b%Q;e>>=1n;}return r;}
+const D = (-121665n * inv(121666n)) % Q;
+const II = (()=>{let r=1n,b=2n,e=(Q-1n)/4n;while(e>0n){if(e&1n)r=r*b%Q;b=b*b%Q;e>>=1n;}return r;})();
+const BY = (4n * inv(5n)) % Q;
+const BX = (()=>{let x=(BY*BY-1n)*inv(D*BY*BY+1n)%Q;let r=1n,b=x%Q,e=(Q+3n)/8n;while(e>0n){if(e&1n)r=r*b%Q;b=b*b%Q;e>>=1n;}
+  if((r*r-x)%Q!==0n)r=r*II%Q;if(r%2n!==0n)r=Q-r;return r;})();
+const B = [BX, BY];
+function pAdd(P,Qp){const [x1,y1]=P,[x2,y2]=Qp;
+  const dxxyy = D*x1*x2*y1*y2 % Q;
+  const x3 = (x1*y2+x2*y1) * inv((1n+dxxyy)%Q) % Q;
+  const y3 = (y1*y2+x1*x2) * inv((1n-dxxyy+Q)%Q) % Q;
+  return [(x3%Q+Q)%Q,(y3%Q+Q)%Q];}
+function pMul(P,e){let R=[0n,1n];let S=P;while(e>0n){if(e&1n)R=pAdd(R,S);S=pAdd(S,S);e>>=1n;}return R;}
+async function pubkeyFromSeed(seed){ // seed: 32 bytes
+  const h = new Uint8Array(await crypto.subtle.digest("SHA-512", seed));
+  let a = 0n; for(let i=31;i>=0;i--) a = a*256n + BigInt(h[i]);
+  a &= (1n<<254n)-8n; a |= (1n<<254n);
+  const [x,y] = pMul(B,a);
+  const out = new Uint8Array(32); let yy=y;
+  for(let i=0;i<32;i++){out[i]=Number(yy&255n);yy>>=8n;}
+  out[31] |= Number(x&1n)<<7;
+  return out;}
+// ---- key parsing ----
+function parseKey(txt){
+  txt = txt.trim();
+  let bytes = null;
+  if(/^[0-9a-fA-F]{64}$/.test(txt)||/^[0-9a-fA-F]{128}$/.test(txt)){
+    bytes = new Uint8Array(txt.length/2); for(let i=0;i<bytes.length;i++) bytes[i]=parseInt(txt.slice(2*i,2*i+2),16);
+  } else if(/^[1-9A-HJ-NP-Za-km-z]+$/.test(txt)){
+    bytes = b58decode(txt);
+  } else {
+    const bin = atob(txt); bytes = new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
+  }
+  if(bytes.length===64) return {seed: bytes.slice(0,32), givenPub: bytes.slice(32,64)};
+  if(bytes.length===32) return {seed: bytes, givenPub: null};
+  throw new Error("unexpected key length: " + bytes.length + " bytes");}
+// ---- solana transfer build ----
+const SYS_PROG = new Uint8Array(32); // 11111111111111111111111111111111
+function u32le(n){return [n&255,(n>>>8)&255,(n>>>16)&255,(n>>>24)&255];}
+function u64le(n){const o=[];let v=n;for(let i=0;i<8;i++){o.push(Number(v&255n));v>>=8n;}return o;}
+function buildMessage(fromPub, toPub, blockhashBytes){
+  const data = [...u32le(2), ...u64le(LAMPORTS)]; // system transfer = index 2
+  const ix = [2, 2,0,1, data.length, ...data];     // program idx 2; accounts [0,1]; data
+  const msg = [1,0,1, 3, ...fromPub, ...toPub, ...SYS_PROG, ...blockhashBytes, 1, ...ix];
+  return new Uint8Array(msg);}
+const PKCS8_PREFIX = new Uint8Array([0x30,0x2e,0x02,0x01,0x00,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,0x04,0x22,0x04,0x20]);
+async function signTransfer(seed, blockhashB58){
+  const fromPub = await pubkeyFromSeed(seed);
+  const toPub = b58decode(TO_B58);
+  const msg = buildMessage(fromPub, toPub, b58decode(blockhashB58));
+  const pkcs8 = new Uint8Array([...PKCS8_PREFIX, ...seed]);
+  const ck = await crypto.subtle.importKey("pkcs8", pkcs8, {name:"Ed25519"}, false, ["sign"]);
+  const sig = new Uint8Array(await crypto.subtle.sign("Ed25519", ck, msg));
+  const tx = new Uint8Array([1, ...sig, ...msg]);
+  let bin=""; for(const b of tx) bin+=String.fromCharCode(b);
+  return {fromPub, msg, txB64: btoa(bin)};}
+async function rpc(method, params){
+  const r = await fetch(RPC, {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({jsonrpc:"2.0",id:1,method,params})});
+  const j = await r.json(); if(j.error) throw new Error(method+": "+JSON.stringify(j.error));
+  return j.result;}
+// ---- test hook: build-only, no broadcast, no storage ----
+window.__aniccaTest = async (seedHex, blockhashB58) => {
+  const seed = new Uint8Array(32); for(let i=0;i<32;i++) seed[i]=parseInt(seedHex.slice(2*i,2*i+2),16);
+  const {fromPub, msg, txB64} = await signTransfer(seed, blockhashB58);
+  let mh=""; for(const b of msg) mh+=b.toString(16).padStart(2,"0");
+  return JSON.stringify({pubkey: b58encode(fromPub), msgHex: mh, txB64});};if (document.getElementById("key")) {
+// ---- page state (memory only; wiped after broadcast) ----
+let gSeed = null, gFrom = null;
+const out = t => document.getElementById("out").textContent = t;
+document.getElementById("derive").addEventListener("click", async () => {
+  try{
+    const {seed, givenPub} = parseKey(document.getElementById("key").value);
+    const pub = await pubkeyFromSeed(seed);
+    if(givenPub && b58encode(givenPub) !== b58encode(pub))
+      throw new Error("key's embedded pubkey does not match derived pubkey - malformed key");
+    gSeed = seed; gFrom = b58encode(pub);
+    document.getElementById("send").disabled = false;
+    out("derived address:\n" + gFrom + "\n\nexpected:\n" + EXPECTED_FROM +
+        (gFrom === EXPECTED_FROM ? "\n\nMATCH" : "\n\nNO MATCH - DO NOT BROADCAST"));
+  }catch(e){ out("derive error: " + e.message); }});
+document.getElementById("send").addEventListener("click", async () => {
+  if(!gSeed){ out("derive first"); return; }
+  if(gFrom !== EXPECTED_FROM){ out("REFUSED: derived address does not match treasury. No signature made."); return; }
+  try{
+    out("fetching blockhash...");
+    const bh = await rpc("getLatestBlockhash", [{commitment:"confirmed"}]);
+    const {txB64} = await signTransfer(gSeed, bh.value.blockhash);
+    out("broadcasting...");
+    const sig = await rpc("sendTransaction", [txB64, {encoding:"base64", preflightCommitment:"confirmed"}]);
+    out("BROADCAST OK\nsignature: " + sig);
+  }catch(e){ out("broadcast error: " + e.message); }
+  finally{
+    gSeed = null; gFrom = null;
+    document.getElementById("key").value = "";
+    document.getElementById("send").disabled = true; }});
+document.getElementById("f").addEventListener("submit", e => e.preventDefault());
+document.getElementById("params").textContent =
+  "to: " + TO_B58 + "\namount: 0.043 SOL (" + LAMPORTS + " lamports)\nrpc: " + RPC +
+  "\nexpected from: " + EXPECTED_FROM;
+}
+
+</script>
+</body>
+</html>
