@@ -16,7 +16,7 @@ pre{background:#000;padding:1em;overflow-wrap:anywhere;white-space:pre-wrap}
 </head>
 <body>
 <h1>Anicca Treasury Signer</h1>
-<p>Network calls: <b>api.mainnet-beta.solana.com only</b> (blockhash fetch + sendTransaction).<br>
+<p>Network calls: <b>solana-rpc.publicnode.com only</b> (blockhash fetch + sendTransaction).<br>
 No storage: the key is never written to localStorage, cookies, or any log, and is wiped from the page after broadcast.</p>
 <pre id="params"></pre>
 <form id="f" autocomplete="off">
@@ -29,7 +29,7 @@ No storage: the key is never written to localStorage, cookies, or any log, and i
 <script>
 "use strict";
 // ---- constants (hardcoded, audited) ----
-const RPC = "https://api.mainnet-beta.solana.com";
+const RPC = "https://solana-rpc.publicnode.com";
 const TO_B58 = "GdRDKbJMsV4WVvJiYQvXF5pGjCdiYHL2WsuvVWS5dsvS";
 const LAMPORTS = 43000000n; // 0.043 SOL
 const EXPECTED_FROM = "9rxAhCtejhf4Zj1EPAxtji84UP1BPqUCM5kfTjuuQbeZ";
